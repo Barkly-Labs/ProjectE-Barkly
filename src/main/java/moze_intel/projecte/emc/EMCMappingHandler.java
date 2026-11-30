@@ -4,6 +4,8 @@ import com.electronwill.nightconfig.core.file.CommentedFileConfig;
 import com.mojang.logging.LogUtils;
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
@@ -74,11 +76,14 @@ public final class EMCMappingHandler {
 	}
 
 	public static void map(ReloadableServerResources serverResources, RegistryAccess registryAccess, ResourceManager resourceManager) {
+		// Load policy before any mapper can contribute a fixed value, recipe, or conversion.
+		ChemCraftEMCPolicy.load();
 		//Start by clearing the cached map so if values are removed say by setting EMC to zero then we respect the change
 		clearEmcMap();
 		SimpleGraphMapper<NormalizedSimpleStack, BigFraction, IValueArithmetic<BigFraction>> mapper = new SimpleGraphMapper<>(new HiddenBigFractionArithmetic());
 		IValueGenerator<NormalizedSimpleStack, Long> valueGenerator = new BigFractionToLongGenerator<>(mapper);
-		IExtendedMappingCollector<NormalizedSimpleStack, Long, IValueArithmetic<BigFraction>> mappingCollector = new LongToBigFractionCollector<>(mapper);
+		IExtendedMappingCollector<NormalizedSimpleStack, Long, IValueArithmetic<BigFraction>> mappingCollector =
+				new PolicyMappingCollector<>(new LongToBigFractionCollector<>(mapper));
 
 		Path path = ProjectEConfig.CONFIG_DIR.resolve("mapping.toml");
 		try {
@@ -104,10 +109,22 @@ public final class EMCMappingHandler {
 		}
 
 		File pregeneratedEmcFile = Paths.get("config", PECore.MODNAME, "pregenerated_emc.json").toFile();
+		Path pregeneratedPolicyFile = ProjectEConfig.CONFIG_DIR.resolve("pregenerated_emc.policy");
 		Map<NormalizedSimpleStack, Long> graphMapperValues;
-		if (shouldUsePregenerated && pregeneratedEmcFile.canRead() && PregeneratedEMC.tryRead(pregeneratedEmcFile, graphMapperValues = new HashMap<>())) {
+		boolean pregeneratedPolicyMatches = false;
+		try {
+			pregeneratedPolicyMatches = Files.exists(pregeneratedPolicyFile) &&
+					Files.readString(pregeneratedPolicyFile, StandardCharsets.UTF_8).trim().equals(ChemCraftEMCPolicy.fingerprint());
+		} catch (IOException ex) {
+			PECore.LOGGER.warn("Could not check pregenerated EMC policy fingerprint; rebuilding EMC", ex);
+		}
+		if (shouldUsePregenerated && pregeneratedEmcFile.canRead() && pregeneratedPolicyMatches &&
+				PregeneratedEMC.tryRead(pregeneratedEmcFile, graphMapperValues = new HashMap<>())) {
 			PECore.LOGGER.info("Loaded {} values from pregenerated EMC File", graphMapperValues.size());
 		} else {
+			if (shouldUsePregenerated && pregeneratedEmcFile.exists() && !pregeneratedPolicyMatches) {
+				PECore.LOGGER.info("Ignoring pregenerated EMC without a matching ChemCraft policy fingerprint; rebuilding mappings");
+			}
 			SimpleGraphMapper.setLogFoundExploits(logFoundExploits);
 
 			PECore.debugLog("Starting to collect Mappings...");
@@ -135,19 +152,21 @@ public final class EMCMappingHandler {
 
 			graphMapperValues = valueGenerator.generateValues();
 			PECore.debugLog("Generated Values...");
-
 			filterEMCMap(graphMapperValues);
 
 			if (shouldUsePregenerated) {
 				//Should have used pregenerated, but the file was not read => regenerate.
 				try {
 					PregeneratedEMC.write(pregeneratedEmcFile, graphMapperValues);
+					Files.writeString(pregeneratedPolicyFile, ChemCraftEMCPolicy.fingerprint() + System.lineSeparator(), StandardCharsets.UTF_8);
 					PECore.debugLog("Wrote Pregen-file!");
 				} catch (IOException e) {
 					PECore.LOGGER.error("Failed to write Pregen-file", e);
 				}
 			}
 		}
+		// Pregenerated values are also subject to the current whitelist and blacklist.
+		filterEMCMap(graphMapperValues);
 
 		for (Map.Entry<NormalizedSimpleStack, Long> entry : graphMapperValues.entrySet()) {
 			NSSItem normStackItem = (NSSItem) entry.getKey();
@@ -189,7 +208,8 @@ public final class EMCMappingHandler {
 	}
 
 	private static void filterEMCMap(Map<NormalizedSimpleStack, Long> map) {
-		map.entrySet().removeIf(e -> !(e.getKey() instanceof NSSItem nssItem) || nssItem.representsTag() || e.getValue() <= 0);
+		map.entrySet().removeIf(e -> !(e.getKey() instanceof NSSItem nssItem) || nssItem.representsTag() || e.getValue() <= 0 ||
+				!ChemCraftEMCPolicy.isRegistryItemAllowed(nssItem.getResourceLocation()));
 	}
 
 	public static int getEmcMapSize() {

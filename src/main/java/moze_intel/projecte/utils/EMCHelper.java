@@ -10,6 +10,7 @@ import moze_intel.projecte.api.capabilities.block_entity.IEmcStorage.EmcAction;
 import moze_intel.projecte.api.capabilities.item.IItemEmcHolder;
 import moze_intel.projecte.config.ProjectEConfig;
 import moze_intel.projecte.emc.FuelMapper;
+import moze_intel.projecte.emc.ChemCraftEMCPolicy;
 import moze_intel.projecte.emc.nbt.NBTManager;
 import moze_intel.projecte.gameObjs.items.KleinStar;
 import moze_intel.projecte.utils.text.ILangEntry;
@@ -22,6 +23,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ItemLike;
 import net.minecraftforge.common.capabilities.ForgeCapabilities;
 import net.minecraftforge.items.IItemHandler;
+import net.minecraftforge.registries.ForgeRegistries;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Range;
 
@@ -107,7 +109,7 @@ public final class EMCHelper {
 	}
 
 	private static long tryExtract(@NotNull ItemStack stack, long minFuel) {
-		if (stack.isEmpty()) {
+		if (stack.isEmpty() || !isAllowedByPolicy(stack.getItem())) {
 			return 0;
 		}
 		Optional<IItemEmcHolder> holderCapability = stack.getCapability(PECapabilities.EMC_HOLDER_ITEM_CAPABILITY).resolve();
@@ -148,7 +150,18 @@ public final class EMCHelper {
 
 	@Range(from = 0, to = Long.MAX_VALUE)
 	public static long getEmcValue(ItemInfo info) {
+		if (!isAllowedByPolicy(info.getItem())) {
+			return 0;
+		}
 		return NBTManager.getEmcValue(info);
+	}
+
+	private static boolean isAllowedByPolicy(ItemLike item) {
+		if (!ChemCraftEMCPolicy.isLoaded()) {
+			return true;
+		}
+		net.minecraft.resources.ResourceLocation id = ForgeRegistries.ITEMS.getKey(item.asItem());
+		return id != null && ChemCraftEMCPolicy.isAllowed(id);
 	}
 
 	@Range(from = 0, to = Long.MAX_VALUE)

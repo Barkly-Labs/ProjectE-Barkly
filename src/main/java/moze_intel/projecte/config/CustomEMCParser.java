@@ -7,6 +7,8 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonPrimitive;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParser;
 import com.mojang.logging.LogUtils;
 import java.io.BufferedReader;
 import java.io.File;
@@ -75,7 +77,34 @@ public final class CustomEMCParser {
 		}
 
 		try (BufferedReader reader = new BufferedReader(new FileReader(CONFIG))) {
-			currentEntries = GSON.fromJson(reader, CustomEMCFile.class);
+			JsonElement root = JsonParser.parseReader(reader);
+			if (root != null && root.isJsonObject() && root.getAsJsonObject().has("entries")) {
+				currentEntries = GSON.fromJson(root, CustomEMCFile.class);
+			} else if (root != null && root.isJsonObject()) {
+				// ChemCraft's simpler registry-ID-to-value format: {"minecraft:diamond": 8192}.
+				List<CustomEMCEntry> entries = new ArrayList<>();
+				for (var entry : root.getAsJsonObject().entrySet()) {
+					if (entry.getKey().equals("__comment")) {
+						continue;
+					}
+					try {
+						long emc = entry.getValue().getAsLong();
+						if (emc < 0) {
+							PECore.LOGGER.warn("Ignoring negative custom EMC value for {}", entry.getKey());
+							continue;
+						}
+						entries.add(new CustomEMCEntry(getNss(entry.getKey()), emc));
+					} catch (RuntimeException ex) {
+						PECore.LOGGER.warn("Ignoring invalid custom EMC entry '{}': {}", entry.getKey(), entry.getValue());
+					}
+				}
+				currentEntries = new CustomEMCFile(entries);
+			} else {
+				throw new JsonParseException("Expected a JSON object");
+			}
+			if (currentEntries == null || currentEntries.entries == null) {
+				currentEntries = new CustomEMCFile(new ArrayList<>());
+			}
 			currentEntries.entries.removeIf(e -> !(e.item instanceof NSSItem) || e.emc < 0);
 		} catch (IOException | JsonParseException e) {
 			PECore.LOGGER.error(LogUtils.FATAL_MARKER, "Couldn't read custom emc file", e);
@@ -131,8 +160,8 @@ public final class CustomEMCParser {
 	}
 
 	private static void writeDefaultFile() {
-		JsonObject elem = (JsonObject) GSON.toJsonTree(new CustomEMCFile(new ArrayList<>()));
-		elem.add("__comment", new JsonPrimitive("Use the in-game commands to edit this file"));
+		JsonObject elem = new JsonObject();
+		elem.add("__comment", new JsonPrimitive("Positive values assign EMC to whitelisted items. Zero excludes an item."));
 		try {
 			Files.asCharSink(CONFIG, Charsets.UTF_8).write(GSON.toJson(elem));
 		} catch (IOException e) {
